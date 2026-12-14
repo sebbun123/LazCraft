@@ -677,6 +677,13 @@ Releases are 1.xx.x - no beta tag since 1.10.0.
   files (the user's call: few settings); shared learned files (rates, stacks, unsold) start fresh too.
 1.10.1 (2026-11-22): Leveling tab - a row's X (take it off the path) has its own column again. Since Clean up joined Rep
   and Make in the fixed 168px action column, X ran past its edge and was clipped out of sight at any window size.
+1.10.2 (2026-12-14): Kits and the Attache. An ingredient for a station step (Forge, Oven...) inside a kit in a top-level
+  slot is taken straight out of the kit: the kit is opened as a bag with /keypress OPEN_INV_BAGS (a right-click raises
+  its tradeskill window; tested in game) and the other bags it opened are shut again (DoClose). It used to be moved out
+  first, to the first plain bag with room (often Artisan's Adept Attache); the next /autoinventory put more into the
+  kit's free slots, and it looped until no plain bag had room. Kit steps still move them out as before. The room for a
+  product (bags-full check while making) leaves out a tradeskill-only bag's free slots unless the product is a held
+  tradeskill item: the client's free-slot count includes the Attache, which will not take it.
 
 ## Known limits
 - `/e3p off` is sent when a job ends even if you had paused E3 by hand before it started.

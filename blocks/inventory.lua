@@ -2,7 +2,8 @@
 --   count(name)       how many are in bags and loose pack slots (not worn, not on the cursor)
 --   find(name, skip)  every place it sits: { {pack=, slot=, stack=}, ... }  (slot nil = loose in a pack slot);
 --                     `skip` = a pack number to leave out (the kit, when taking ingredients out to put in it)
---   free_slots()      the client's own free-slot count
+--   free_slots(item)  the client's own free-slot count; with an item name, less a tradeskill-only bag's for a
+--                     non-tradeskill item
 --   bag(pack)         { name, slots, used, open } for one pack slot that holds a bag, or nil
 --   client_total(name)  the client's own count (FindItemCount) minus the cursor; only for cross-checks
 --
@@ -88,8 +89,23 @@ function Inventory:snapshot()
     return counts
 end
 
-function Inventory:free_slots()
-    return self.mq.TLO.Me.FreeInventory() or 0
+-- With `item` (a name): only the slots that item can go into. A tradeskill-only bag (lists.ini, e.g. Artisan's Adept
+-- Attache; tsOnly set by init) takes tradeskill items only, and the client's count includes its empty slots, so they
+-- are left out unless the item is known to be a tradeskill item (one held says so; one not held yet is not known).
+function Inventory:free_slots(item)
+    local n = self.mq.TLO.Me.FreeInventory() or 0
+    if not item or not self.tsOnly then return n end
+    local f = self.mq.TLO.FindItem('=' .. item)
+    if (f.ID() or 0) > 0 and f.Tradeskills and f.Tradeskills() == true then return n end
+    local Me = self.mq.TLO.Me
+    for pk = 1, Inventory.PACKS do
+        local bag = Me.Inventory('pack' .. pk)
+        local cap = (bag.ID() or 0) > 0 and (bag.Container() or 0) or 0
+        if cap > 0 and self.tsOnly(bag.Name()) then
+            for i = 1, cap do if (bag.Item(i).ID() or 0) == 0 then n = n - 1 end end
+        end
+    end
+    return math.max(0, n)
 end
 
 function Inventory:bag(pack)

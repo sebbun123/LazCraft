@@ -2,7 +2,7 @@
 --   is_open(name)
 --   wait_open(ctx, name, ms) / wait_closed(ctx, name, ms)
 --   close(ctx, name)              each window by the method it actually responds to, then confirmed
---   open_bag(ctx, pack) / close_bag(ctx, pack)
+--   open_bag(ctx, pack) / close_bag(ctx, pack)   a kit in a top-level slot too, as a bag (isKit, set by init)
 --
 -- Rules it keeps:
 --   * The station window (TradeskillWnd) only closes with DoClose; Esc never reaches it.
@@ -85,6 +85,39 @@ local function bag_open(mq, pack)
 end
 Windows.bag_open = bag_open
 
+-- A kit in a top-level slot (1.10.2, tested in game by Jacob): a right-click raises its tradeskill window, never a
+-- PackN window, but /keypress OPEN_INV_BAGS (Shift+B) opens every bag, kits included, as bag windows - and a pickup
+-- clicks straight out of it. The bags that were shut before are shut again (DoClose); only the kit's stays open.
+-- A kit's bag window is closed with DoClose too (a right-click would raise its tradeskill window).
+local function set_kit_bag(self, ctx, pack, want)
+    if not want then
+        self.log.debug('  DoClose: Pack%d (a kit)', pack)
+        self.mq.TLO.Window('Pack' .. pack).DoClose()
+        local w = ctx:wait(Windows.BAG_RESEND_MS, function() return not bag_open(self.mq, pack) end)
+        self.log.debug('  pack%d closed: %s after %dms', pack, w.ok and 'yes' or w.why, w.ms or 0)
+        if w.ok then return R.ok() end
+        if w.why ~= 'timeout' then return w end
+        return R.fail('timeout', string.format('pack%d (a kit) did not close', pack))
+    end
+    local was = {}
+    for pk = 1, 10 do was[pk] = bag_open(self.mq, pk) end
+    local w
+    for send = 1, Windows.BAG_SENDS do
+        self:send('/keypress OPEN_INV_BAGS')
+        w = ctx:wait(Windows.BAG_RESEND_MS, function() return bag_open(self.mq, pack) end)
+        self.log.debug('  pack%d (a kit) open as a bag: %s after %dms%s', pack, w.ok and 'yes' or w.why, w.ms or 0,
+            send > 1 and string.format(' (try %d)', send) or '')
+        if w.ok or w.why ~= 'timeout' then break end
+    end
+    -- the other bags it opened are shut again, whatever happened
+    for pk = 1, 10 do
+        if pk ~= pack and not was[pk] and bag_open(self.mq, pk) then self.mq.TLO.Window('Pack' .. pk).DoClose() end
+    end
+    if w.ok then return R.ok() end
+    if w.why ~= 'timeout' then return w end
+    return R.fail('timeout', string.format('pack%d (a kit) did not open as a bag (%d OPEN_INV_BAGS)', pack, Windows.BAG_SENDS))
+end
+
 local function set_bag(self, ctx, pack, want)
     local item = self.mq.TLO.Me.Inventory('pack' .. pack)
     if (item.Container() or 0) == 0 then return R.fail('not a bag', 'pack' .. pack) end
@@ -92,6 +125,7 @@ local function set_bag(self, ctx, pack, want)
         self.log.debug('  pack%d already %s', pack, want and 'open' or 'closed')
         return R.ok()
     end
+    if self.isKit and self.isKit(item.Name()) then return set_kit_bag(self, ctx, pack, want) end
     -- The bag window answers at once; still unchanged after BAG_RESEND_MS, the click was lost (2.35.0 log: the
     -- first right-click after Esc closed a station's window, three times, 2s each; the next one opened it at
     -- once), so it is sent again - never while the state already shows what we want (it toggles).

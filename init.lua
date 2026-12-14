@@ -8,7 +8,7 @@ local mq = require('mq')
 local SCRIPT_DIR = (debug.getinfo(1, 'S').source:match('^@?(.*[\\/])')) or ''
 package.path = SCRIPT_DIR .. '?.lua;' .. SCRIPT_DIR .. '?/init.lua;' .. package.path
 
-local VERSION = '1.10.1'
+local VERSION = '1.10.2'
 
 local R      = require('core.result')
 local Log    = require('core.log')
@@ -158,6 +158,10 @@ blocks.kitslot = KitSlot.new({ mq = mq, cursor = blocks.cursor, windows = blocks
     end })
 -- a kit in a top-level slot opens the kit's way, never as a bag (2.46.4)
 blocks.kitslot.kit = blocks.kit
+-- ...but a kit's items can be picked straight out of it as a bag, opened with OPEN_INV_BAGS (1.10.2)
+blocks.windows.isKit = blocks.kitslot.isKit
+-- the Attache's free slots are not room for a non-tradeskill product (1.10.2)
+blocks.inventory.tsOnly = blocks.kitslot.tsOnly
 -- an item /autoinventory will not stow: clicked by hand into a bag that takes it (2.43.10); never nested
 do
     local busy = false

@@ -4433,6 +4433,45 @@ test('kits: an ingredient inside another kit in a top-level slot is taken out fi
     done()
 end)
 
+test('kits: a station step takes an ingredient straight out of a kit in a top-level slot, opened as a bag (1.10.2: the Attache loop)', function()
+    local F, G, done = marr(function(G)
+        G.kitOpensTradeskill = true   -- Lazarus: a right-click on the kit raises the tradeskill window, not Pack9
+        G:kit(9, 'Tackle Box', 10); G:put(9, 1, 'Small Piece of Ore', 2); G:put(9, 2, 'Water Flask', 1)
+        G:bag(3, "Artisan's Adept Attache", 10, { tsOnly = true })
+    end)
+    F.at(100, function() F.mq.cmd('/lc make 1 Metal Bits') end)
+    F.at(400, function() F.click('Go') end)
+    F.at(150000, function() F.mq.cmd('/lc quit') end)
+    assert(loadfile(ROOT .. 'init.lua'))()
+    _G.print = realPrint
+    local printed = table.concat(F.printed, '\n')
+    truthy(printed:find('Metal Bits: 1/1 ok, made 2', 1, true), printed:match('[^\n]*Done[^\n]*') or printed)
+    truthy(not printed:find('out of the Tackle Box', 1, true), 'nothing moved out of the kit first')
+    truthy((G.openAllBags or 0) >= 1, 'the kit was opened as a bag with OPEN_INV_BAGS')
+    eq(next(G.packs[3].items), nil, 'nothing went into the Attache')
+    eq(next(G.packs[9].items), nil, 'taken from the Tackle Box')
+    for pk = 1, 10 do local p = G.packs[pk]; truthy(not (p and p.bag and p.open), 'pack' .. pk .. ' left closed') end
+    done()
+end)
+
+test("inventory: free_slots(item) leaves out the Attache's empty slots unless the item is a held tradeskill item (1.10.2)", function()
+    local F = dofile(TESTS_DIR .. 'fake_mq.lua')
+    local tmp = os.tmpname(); os.remove(tmp); os.execute('mkdir -p "' .. tmp .. '"')
+    F.install(tmp)
+    local G = dofile(TESTS_DIR .. 'fake_game.lua').new(F)
+    G:bag(1, "Artisan's Adept Attache", 10, { tsOnly = true }); G:bag(2, 'Backpack', 8)
+    G:put(2, 1, 'Banded Gorget', 1); G:put(2, 2, 'Sheet Metal', 1); G.packs[2].items[2].ts = true
+    package.loaded['blocks.inventory'] = nil
+    local inv = require('blocks.inventory').new(F.mq)
+    inv.tsOnly = function(n) return (n or ''):lower() == "artisan's adept attache" end
+    local all = inv:free_slots()
+    eq(all, G:free(), 'no item: the client count')
+    eq(inv:free_slots('Banded Gorget'), all - 10, 'a non-tradeskill product: not the Attache')
+    eq(inv:free_slots('Something Not Held'), all - 10, 'not held, so not known: not the Attache')
+    eq(inv:free_slots('Sheet Metal'), all, 'a tradeskill item: the Attache counts')
+    os.execute('rm -rf "' .. tmp .. '"')
+end)
+
 test('kits: the preflight does not count pack10\'s free slots when a kit will take pack10 (2.46.3 Cadbane log: no room)', function()
     local F, G, done = marr(function(G)
         G:spawn('A Shady Merchant', 640, 10, -47, { sells = { 'Spiderling Silk' } })

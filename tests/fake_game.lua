@@ -534,6 +534,7 @@ function Game:install()
             Stackable = function() return where and not (g.noStack or {})[name:lower()] or nil end,
             StackSize = function() if not where then return nil end; return (g.noStack or {})[name:lower()] and 1 or (g.stackSize or 1000) end,
             Size = function() return where and (where[3].size or 1) or nil end,
+            Tradeskills = function() return where and where[3].ts == true or false end,
             -- a clicky's cooldown in seconds and its spell (g.itemTimers[name] = when it is ready, g.itemSpells[name])
             TimerReady = function()
                 local t = (g.itemTimers or {})[name:lower()]
@@ -594,6 +595,14 @@ function Game:install()
                 if g.windows[base] then g.windows[base].open = true else g.windows[base] = { open = true } end
             end) end,
             DoClose = function() g:later(function()
+                if bagPack then                                 -- a bag window (a kit opened as a bag too)
+                    local p = g.packs[bagPack]
+                    if p and p.bag and p.open then
+                        p.open, p.asBag = false, nil
+                        for i = #g.bagOrder, 1, -1 do if g.bagOrder[i] == bagPack then table.remove(g.bagOrder, i) end end
+                    end
+                    return
+                end
                 if base ~= 'containercombine_items' and not g.stuck[base] and g.windows[base] then g.windows[base].open = false end
             end) end,
         }
@@ -1132,6 +1141,7 @@ function Game:command(s)
         pk, sl = tonumber(pk), tonumber(sl)
         return self:later(function()
             local p = g.packs[pk]; local it = p and p.items[sl]
+            if p and p.kit and not p.open and g.kitOpensTradeskill then return end   -- MQ: "no item found" (in game, 1.10.2)
             if p and p.bag and not p.open then              -- a click into a closed bag just opens it
                 p.open = true; g.bagOrder[#g.bagOrder + 1] = pk
                 return
@@ -1304,6 +1314,19 @@ function Game:command(s)
             g.F.say('You cannot combine these items in this container type!')
         end)
         return
+    end
+    -- Shift+B: every bag opens as a bag window, kits included (no combine window; tested in game, 1.10.2)
+    if s == '/keypress OPEN_INV_BAGS' then
+        g.openAllBags = (g.openAllBags or 0) + 1
+        return self:later(function()
+            for pk = 1, 10 do
+                local p = g.packs[pk]
+                if p and p.bag and not p.open then
+                    p.open, p.asBag, p.openedAt = true, p.kit or nil, g.F.now
+                    g.bagOrder[#g.bagOrder + 1] = pk
+                end
+            end
+        end)
     end
     if s == '/keypress duck' then return self:later(function() g.ducking = not g.ducking end) end
     local hd = s:match('^/face fast heading (%S+)$')

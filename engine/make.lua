@@ -353,8 +353,12 @@ function Make.job(env, recipe, combines, hooks)
 
     -- Open the container a step needs (keeping it if it is already the open one).
     local function use_container(ctx, container, names)
-        -- what the step needs from inside a kit in a top-level slot comes out first, with nothing open (2.46.4)
-        local inKits = names and B.kitslot and B.kitslot.in_kits and B.kitslot:in_kits(names) or {}
+        -- what the step needs from inside a kit in a top-level slot comes out first, with nothing open (2.46.4).
+        -- Not for a station (1.10.2): a pickup opens such a kit as a bag (blocks/windows, OPEN_INV_BAGS) and takes it
+        -- straight out. Moving it out looped: the next /autoinventory put more back into the kit, and it was moved
+        -- out again (to the Attache, the first plain bag with room) until no plain bag had room.
+        local isStation = (env.cfg.containers[container] or {}).type == 'station'
+        local inKits = (not isStation) and names and B.kitslot and B.kitslot.in_kits and B.kitslot:in_kits(names) or {}
         if open.name == container and #inKits == 0 then return R.ok() end
         local c = close_open(ctx)
         if not c.ok then return c end
@@ -746,9 +750,10 @@ function Make.job(env, recipe, combines, hooks)
         end
         return string.format('trivial reached (%s %d, trivial %d)', skill_name(r), sk, r.trivial)
     end
-    -- Free bag slots a product can go into: an open kit's own (empty) slots do not count.
-    local function room()
-        local free = B.inventory:free_slots()
+    -- Free bag slots a product can go into: an open kit's own (empty) slots do not count, nor a tradeskill-only bag's
+    -- (the Attache) unless the product is a tradeskill item (1.10.2).
+    local function room(product)
+        local free = B.inventory:free_slots(product)
         if open.kind == 'kit' and open.slots then free = free - open.slots end
         return free
     end
@@ -1012,17 +1017,17 @@ function Make.job(env, recipe, combines, hooks)
                 end
             end
             -- room for what comes back: sell what this run made, or stop with the reason
-            if room() < Make.ROOM then
+            if room(r.name) < Make.ROOM then
                 local unsold = entry.made - sold - wornOn
                 if final and disposal == 'sell' and unsold > 0 then
-                    log.info('Bags down to %d free - selling the %d %s made so far', room(), unsold, r.name)
+                    log.info('Bags down to %d free - selling the %d %s made so far', room(r.name), unsold, r.name)
                     local sl = sell_product(ctx, r.name, unsold)
                     if not sl.ok then entry.stopped = 'bags full, and selling failed: ' .. R.describe(sl); return sl end
                     local u2 = use_container(ctx, r.container)
                     if not u2.ok then entry.stopped = R.describe(u2); return u2 end
                 end
-                if room() < Make.ROOM then
-                    entry.stopped = string.format('bags full (%d free slots) after %d combine%s', room(), n - 1, n == 2 and '' or 's')
+                if room(r.name) < Make.ROOM then
+                    entry.stopped = string.format('bags full (%d free slots) after %d combine%s', room(r.name), n - 1, n == 2 and '' or 's')
                     log.warn('%s: %s', r.label, entry.stopped)
                     return R.fail('bags full', entry.stopped)
                 end

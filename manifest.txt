@@ -1,6 +1,6 @@
-# LazCraft manifest - generated 2026-12-14 23:22
+# LazCraft manifest - generated 2026-12-15 15:05
 # file = brought current on every install   delete = moved to the patcher's backup
-build 1.10.2
+build 1.10.3
 config 20261023
 
 file blocks/bank.lua 49f805ff29e5753396480c41909664053fe2389181629fae96f675ea89323f6f
@@ -27,7 +27,7 @@ file core/datacache.lua 3b202fe1a4b9475de332b4683e391d5eb224be259ece597dd3a667a2
 file core/e3.lua 5f2a6b087e9b7527667745481cd6110b74e281db4d8e8d12806dcf1929b8fa5d
 file core/factions.lua 0968eab4cd07113c770017dda6d11bbc66853b76bbeb9da8e631a149dfeee5d7
 file core/ini.lua e47aa25046eb01c981e055f7fa813d15c87d209aa273043704be06ceffc394fd
-file core/jobs.lua 20d6b90b245830178912cdf69b0521cd69d84e566c37ffdf6860eb685579c4d4
+file core/jobs.lua 3180a0904496f8020d6c129a7b3b5abed2bcdc65279342346b999dc8576a87ec
 file core/log.lua a24ab3f4133a94a176bc2972a32b88ab5f7ac8eb1f10fe9cc06440e1a37fced1
 file core/pace.lua 00ea208faab35b6e150eb12e778da6e87feebf40ae7dd111514ca68e8ebd8f09
 file core/paths.lua d85edc342046e964e578be6cd8f9d5750beb61a82fe9243c6bee62ae86fb79ff
@@ -58,11 +58,11 @@ file engine/handoff.lua 2b0688cff38e74f2e939fa4763a78feda4216ce17f49725693564a01
 file engine/make.lua 791b3b4f93cfb78c9365fd80e15a0a65393d74e518058370a323b968ff6c0f7e
 file engine/planner.lua 7b77439791a15e09853a6eb025b2ab46c15f888a9582c1bbc4160a7a6399d8f9
 file engine/supply.lua 87a5cf5c06b0d17d203a804fee574b54938d86e0dc576ba2f6e22639c2fa7cd5
-file init.lua e60ee2fe38da268793b8b8379450845de88c333369a91a5f51ee32efe545ce8e
-file NOTES.md 090879cd36abf238cdeb8b6b641bf02826c3fb1c290448e8eb9a3cdaa880aefc
+file init.lua 4ab5c2528ccd1f1077ce54c18f7d846734b76915f021c09f444cd2828bb2f171
+file NOTES.md 979f628618007a0b3adab9d98ed1085e1e6aed1899095a9b7c319975c9a4a1b3
 file tests/fake_game.lua 8967f2de4a39fd1f8424a1c4230f42c4a682b1d7e75cadae02a0fcfa22cfbaf4
 file tests/fake_mq.lua 431a5ffc36c1dc4346756fa9ba5bc9f7ba1676322aa39c92122f1550e5306df1
-file tests/run.lua 97a41cc25d543038d36653012f04adf6982082736f8daebcdafde044b05f1e1c
+file tests/run.lua 6d0fa708da29b3c636a83d18a711a53535f5ce0bee9effd0ecc4e9a8611f5742
 file ui/emblem.png 0a07e966e72381749b0ba15153917b26b4676868afdeb07dfcc140b04f2c195d
 file ui/logo.png 1047a9ae2742c43326680569527e2b78631c77438aa6d72ca8ead2fdae3ef93c
 file ui/theme.lua c485e7f9857aa8b697d2e18f09471f03ae693b8829d3d85cef73ddd465c46b00

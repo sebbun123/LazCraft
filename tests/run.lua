@@ -735,6 +735,33 @@ test('a pace ends on the frame nearest its target, not always the frame after', 
     end
     eq(gaps[1][2], 99, '100 lands on the 99ms frame, not 132')
 end)
+test('a pace after a hitched frame still waits: a stale long frame never ends it early (1.10.2 Salumbik log)', function()
+    local F = dofile(TESTS_DIR .. 'fake_mq.lua')
+    F.frameMs = 1500                                 -- the game hitches: one frame of 1.5s is measured
+    local runner = Jobs.new({ delay = F.mq.delay, now = F.mq.gettime, doevents = F.mq.doevents, log = fake_log() })
+    local gaps = {}
+    runner:add({ name = 'p', execute = function(ctx)
+        ctx:pace(10)
+        F.frameMs = 33                               -- back to 30fps; nothing else sleeps in between
+        for _, ms in ipairs({ 300, 235, 34 }) do
+            local t0 = F.now
+            ctx:pace(ms)
+            gaps[#gaps + 1] = { ms, F.now - t0 }
+        end
+        F.frameMs = 6                                -- a fast machine after a long-ago slow frame
+        F.now = F.now + 5000
+        local t0 = F.now
+        ctx:pace(34)
+        gaps[#gaps + 1] = { 34, F.now - t0, 6 }
+        return R.ok()
+    end })
+    runner:step()
+    for _, g in ipairs(gaps) do
+        local frame = g[3] or 33
+        truthy(math.abs(g[2] - g[1]) <= frame / 2 + frame, string.format('pace(%d) took %d', g[1], g[2]))
+        truthy(g[2] > 0, string.format('pace(%d) waited', g[1]))
+    end
+end)
 test('pacing takes the time asked for', function()
     for _, frame in ipairs({ 1, 16, 33 }) do
         local c, log = clock(frame), fake_log()

@@ -47,7 +47,8 @@ Cursor.SETTLE_MS = 1000 -- a click caught half done (the item in the slot and st
 Cursor.DESYNC_QUIET_MS = 1000
 Cursor.DESYNC_MAX_MS = 6000
 
--- deps: mq, inventory, windows, itemPace = function() -> ms (ItemPaceMs, read fresh each time)
+-- deps: mq, inventory, windows, itemPace = function() -> ms (ItemPaceMs, read fresh each time),
+--       sameSlotMs = function() -> ms (SameStackMs, read fresh each time; missing = off)
 local NOLOG = { debug = function() end, info = function() end, warn = function() end }
 local nextEvent = 0
 
@@ -55,6 +56,7 @@ function Cursor.new(deps)
     local c = setmetatable({
         mq = deps.mq, inv = deps.inventory, win = deps.windows, log = deps.log or NOLOG,
         itemPace = deps.itemPace or function() return 0 end, lastItemStart = nil,
+        sameSlotMs = deps.sameSlotMs or function() return 0 end, lastSource = nil,
         strays = 0, desyncs = 0, lastDesync = nil,
     }, Cursor)
     if deps.mq.event then
@@ -347,6 +349,11 @@ function Cursor:clear(ctx, before)
 end
 
 Cursor.PICKUP_TRIES = 3   -- a pickup that got something else (it landed on the cursor during the click) is tried again
+-- Same-slot guard: a recipe with the same ingredient twice (Lactera x2) takes from one stack twice in a row, a frame or
+-- two apart. The game says it is out of step ~200ms after the move that did it (core/pace), so a second pickup from a
+-- slot taken from less than this long ago works on the client's guess of that stack. Another stack is used if there
+-- is one; else what is left of this is waited out, and the bags are read again before clicking.
+-- How long is the SameStackMs setting (deps.sameSlotMs, read fresh each time; 0 = off).
 
 function Cursor:pick_up(ctx, name, n, skipPack)
     local r
@@ -369,6 +376,33 @@ function Cursor:pick_up_once(ctx, name, n, skipPack)
     if #places == 0 then return R.fail('not found', name .. ' is not in the bags') end
     local place = choose(places, n)
     if not place then return R.fail('not enough in one stack', string.format('no single stack of %s has %d', name, n)) end
+    -- the same-slot guard (SameStackMs)
+    local guard = self.sameSlotMs()
+    local last = guard > 0 and self.lastSource or nil
+    local function recent(p)
+        return last and p.pack == last.pack and p.slot == last.slot and self.mq.gettime() - last.at < guard
+    end
+    if recent(place) then
+        local others = {}
+        for _, p in ipairs(places) do if not recent(p) then others[#others + 1] = p end end
+        local alt = choose(others, n)
+        if alt then
+            self.log.debug('  pack%d slot %s was taken from %dms ago - using pack%d slot %s instead', place.pack,
+                tostring(place.slot), self.mq.gettime() - last.at, alt.pack, tostring(alt.slot))
+            place = alt
+        else
+            local left = guard - (self.mq.gettime() - last.at)
+            self.log.debug('  pack%d slot %s was taken from %dms ago - waiting %dms before taking from it again',
+                place.pack, tostring(place.slot), self.mq.gettime() - last.at, left)
+            local p = ctx:pace(left)
+            if not p.ok then return p end
+            -- the game may have corrected that stack meanwhile: read the bags again
+            places = self.inv:find(name, skipPack)
+            if #places == 0 then return R.fail('not found', name .. ' is not in the bags') end
+            place = choose(places, n)
+            if not place then return R.fail('not enough in one stack', string.format('no single stack of %s has %d', name, n)) end
+        end
+    end
     self.log.debug('  pick up %s x%d from pack%d%s (stack %d)', name, n, place.pack,
         place.slot and (' slot ' .. place.slot) or '', place.stack)
 
@@ -455,6 +489,7 @@ function Cursor:pick_up_once(ctx, name, n, skipPack)
         return finish(f)
     end
     got.clicks, got.reopens = clicks, reopens
+    self.lastSource = { pack = place.pack, slot = place.slot, at = self.mq.gettime() }
     return finish(R.ok(got))
 end
 

@@ -8,7 +8,7 @@ local mq = require('mq')
 local SCRIPT_DIR = (debug.getinfo(1, 'S').source:match('^@?(.*[\\/])')) or ''
 package.path = SCRIPT_DIR .. '?.lua;' .. SCRIPT_DIR .. '?/init.lua;' .. package.path
 
-local VERSION = '1.10.2'
+local VERSION = '1.10.3'
 
 local R      = require('core.result')
 local Log    = require('core.log')
@@ -114,10 +114,11 @@ Log.debug('Merchants: %d more from the Alla item pages (data/items.ini)', cfg.ha
 
 -- Building blocks. Pacing values come from settings and are used exactly as given.
 local function item_pace() return math.max(0, tonumber(settings.ItemPaceMs) or 0) end
+local function same_stack() return math.max(0, tonumber(settings.SameStackMs) or 0) end
 local blocks = {}
 blocks.inventory = Inventory.new(mq)
 blocks.windows = Windows.new(mq, Log)
-blocks.cursor = Cursor.new({ mq = mq, inventory = blocks.inventory, windows = blocks.windows, itemPace = item_pace, log = Log })
+blocks.cursor = Cursor.new({ mq = mq, inventory = blocks.inventory, windows = blocks.windows, itemPace = item_pace, sameSlotMs = same_stack, log = Log })
 -- a frame between inventory clicks, and a quiet window before each combine learned per character (core/pace, 2.46.7)
 blocks.cursor.pace = require('core.pace').new({ log = Log,
     get = function(k) return settings[k] end,

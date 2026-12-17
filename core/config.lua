@@ -584,6 +584,7 @@ Config.SETTING_DEFAULTS = {
     LogLevel = 'info',      -- console and window
     LogFileLevel = 'debug', -- the file
     ItemPaceMs = '0',      -- the shortest time from one item starting to the next; 0 = no wait
+    SameStackMs = '300',   -- a pickup from the stack picked up from less than this ago uses another stack or waits; 0 = off
     ClickPace = 'auto',    -- auto: QuietMs is learned (core/pace) - widens when the game desyncs; fixed: used as set
     ClickFloorMs = '34',   -- the least time between two inventory clicks: a frame, so a pickup and its drop never share one
     QuietMs = '300',       -- listen this long for desync lines before each /combine (2.46.7); in auto, the start and what it learned
@@ -609,6 +610,8 @@ Config.SETTINGS_META = {
       help = 'never two inventory clicks closer than this (34 = a frame, so a pickup and its drop never share one)' },
     { key = 'ItemPaceMs',    kind = 'ms', section = 'Pacing', label = 'Item pace',
       help = 'shortest time from one item starting to the next (pickup, placing, stowing); time already spent counts. 0 = no wait' },
+    { key = 'SameStackMs',   kind = 'ms', section = 'Pacing', label = 'Same-stack wait',
+      help = 'a pickup from the same bag slot as the last one, sooner than this, takes from another stack of the item if there is one; else it waits out the rest and reads the bags again. 0 = off' },
     { key = 'RequestOverPP', kind = 'pp', section = 'Money', label = 'Ask the network first over',
       help = 'an ingredient a merchant sells for more than this a unit (Alla price) is asked for on the network before buying; 0 = always buy. The clean-up after a leveling row sells ingredients under it' },
     { key = 'Network',       kind = 'choice', section = 'Workers and log', choices = { 'auto', 'dannet', 'e3', 'eqbc' }, label = 'Network',

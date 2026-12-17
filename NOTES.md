@@ -684,6 +684,16 @@ Releases are 1.xx.x - no beta tag since 1.10.0.
   kit's free slots, and it looped until no plain bag had room. Kit steps still move them out as before. The room for a
   product (bags-full check while making) leaves out a tradeskill-only bag's free slots unless the product is a held
   tradeskill item: the client's free-slot count includes the Attache, which will not take it.
+1.10.3 (2026-12-15): Pacing after a slow frame. A pace (ItemPaceMs, ClickFloorMs) ends without sleeping when its target
+  is under half a frame away, and it went by the last frame measured, however old. A player's 1.10.2 log (Salumbik): the
+  game hitched (frames of over a second), and from then on every pace under half of that ended at once and nothing slept
+  to measure a new frame - ItemPaceMs 300 waited 0ms in 33 of 54 paces, a pickup and its drop went out 7ms apart. The
+  frame now counts only while it is fresh (measured in the last 1s) and real (100ms or less); otherwise the pace steps a
+  frame first, which measures a new one (core/jobs FRAME_FRESH_MS, FRAME_MAX_MS).
+  Same-stack wait (setting SameStackMs, Settings > Pacing, default 300, 0 = off; a player's patch): a recipe with one
+  ingredient twice takes from one stack twice a frame or two apart, while the game says it is out of step ~200ms after
+  the move. Cursor:pick_up_once remembers the bag slot of the last pickup; a pickup from that slot sooner than this uses
+  another stack of the item if one has enough, else waits out the rest and reads the bags again before clicking.
 
 ## Known limits
 - `/e3p off` is sent when a job ends even if you had paused E3 by hand before it started.

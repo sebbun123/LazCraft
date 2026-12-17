@@ -735,6 +735,33 @@ test('a pace ends on the frame nearest its target, not always the frame after', 
     end
     eq(gaps[1][2], 99, '100 lands on the 99ms frame, not 132')
 end)
+test('a pace after a hitched frame still waits: a stale long frame never ends it early (1.10.2 Salumbik log)', function()
+    local F = dofile(TESTS_DIR .. 'fake_mq.lua')
+    F.frameMs = 1500                                 -- the game hitches: one frame of 1.5s is measured
+    local runner = Jobs.new({ delay = F.mq.delay, now = F.mq.gettime, doevents = F.mq.doevents, log = fake_log() })
+    local gaps = {}
+    runner:add({ name = 'p', execute = function(ctx)
+        ctx:pace(10)
+        F.frameMs = 33                               -- back to 30fps; nothing else sleeps in between
+        for _, ms in ipairs({ 300, 235, 34 }) do
+            local t0 = F.now
+            ctx:pace(ms)
+            gaps[#gaps + 1] = { ms, F.now - t0 }
+        end
+        F.frameMs = 6                                -- a fast machine after a long-ago slow frame
+        F.now = F.now + 5000
+        local t0 = F.now
+        ctx:pace(34)
+        gaps[#gaps + 1] = { 34, F.now - t0, 6 }
+        return R.ok()
+    end })
+    runner:step()
+    for _, g in ipairs(gaps) do
+        local frame = g[3] or 33
+        truthy(math.abs(g[2] - g[1]) <= frame / 2 + frame, string.format('pace(%d) took %d', g[1], g[2]))
+        truthy(g[2] > 0, string.format('pace(%d) waited', g[1]))
+    end
+end)
 test('pacing takes the time asked for', function()
     for _, frame in ipairs({ 1, 16, 33 }) do
         local c, log = clock(frame), fake_log()
@@ -1010,6 +1037,50 @@ test('a click is never sent into a closed bag', function()
         truthy(r.ok, n .. ': ' .. R.describe(r)); eq(r.value.stack, n)
     end
     eq(e.G:count('Water Flask'), 20)
+end)
+test('same-stack wait: a second pickup soon after takes from another stack of the item when there is one', function()
+    local e = block_env()
+    local same = 300
+    e.cur.sameSlotMs = function() return same end
+    e.G:bag(1, 'Backpack', 10); e.G:put(1, 3, 'Water Flask', 20); e.G:put(1, 4, 'Water Flask', 20)
+    local function take()
+        local r = e.run(function(ctx) return e.cur:pick_up(ctx, 'Water Flask', 1) end)
+        truthy(r.ok, R.describe(r)); e.G.cursor = {}   -- it went into a kit
+    end
+    take()
+    eq(e.G.packs[1].items[3].stack + e.G.packs[1].items[4].stack, 39)
+    local first = e.G.packs[1].items[3].stack == 19 and 3 or 4
+    local t0 = e.F.now
+    take()
+    eq(e.G.packs[1].items[3].stack, 19, 'slot 3 taken from once'); eq(e.G.packs[1].items[4].stack, 19, 'slot 4 taken from once')
+    truthy(e.F.now - t0 < 300, 'no wait when another stack is used (took ' .. (e.F.now - t0) .. ')')
+    -- 0 = off: the same stack is used again, as before
+    same = 0
+    take()
+    local again = e.G.packs[1].items[3].stack == 18 and 3 or 4
+    truthy(e.G.packs[1].items[again].stack == 18, 'off: the chosen stack is taken from again')
+end)
+test('same-stack wait: with one stack it waits out the rest, then reads the bags again before clicking', function()
+    local e = block_env()
+    e.cur.sameSlotMs = function() return 300 end; e.cur.log = e.log
+    e.G:bag(1, 'Backpack', 10); e.G:put(1, 3, 'Water Flask', 20)
+    local r = e.run(function(ctx) return e.cur:pick_up(ctx, 'Water Flask', 1) end)
+    truthy(r.ok, R.describe(r)); e.G.cursor = {}
+    local at = e.cur.lastSource.at
+    -- the game moves that stack during the wait (it corrected it): the pickup must follow it
+    local clickedAt
+    e.F.at(e.F.now + 50, function() e.G.packs[1].items[6] = e.G.packs[1].items[3]; e.G.packs[1].items[3] = nil end)
+    local before = #e.G.log
+    r = e.run(function(ctx)
+        local g = e.cur:pick_up(ctx, 'Water Flask', 1); clickedAt = e.F.now; return g
+    end)
+    truthy(r.ok, R.describe(r)); eq(r.value.stack, 1)
+    eq(e.G.packs[1].items[6].stack, 18, 'taken from where the stack is now')
+    truthy(clickedAt - at >= 300, 'waited the rest of 300ms (' .. (clickedAt - at) .. 'ms)')
+    local hit = false
+    for i = before + 1, #e.G.log do if e.G.log[i]:find('pack1 6', 1, true) then hit = true end end
+    truthy(hit, 'clicked slot 6')
+    truthy(e.log.has('waiting %d+ms before taking from it again'), 'the wait is logged')
 end)
 test('pick up refuses a missing item and an amount no stack holds; puts away what is already on the cursor', function()
     local e = block_env()

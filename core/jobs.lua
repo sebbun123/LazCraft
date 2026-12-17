@@ -21,6 +21,13 @@ local Jobs = {}
 Jobs.__index = Jobs
 
 local SLICE_MS = 50       -- longest single sleep, so Stop and Pause are noticed quickly
+-- A pace may end without sleeping when its target is nearer now than half a frame away. The frame it goes by is the
+-- last one measured, but only while that is a real frame: measured within FRAME_FRESH_MS and no longer than
+-- FRAME_MAX_MS. 1.10.2 Salumbik log: after a frame of over a second (the game hitched), every pace under half of it
+-- ended at once and nothing slept again to measure a new one - ItemPaceMs 300 waited 0ms, a pickup and its drop went
+-- out 7ms apart. A stale or hitched frame now makes the pace sleep a frame first, which measures a fresh one.
+local FRAME_FRESH_MS = 1000
+local FRAME_MAX_MS = 100
 local HISTORY_KEEP = 20
 
 local Ctx = {}
@@ -89,19 +96,20 @@ function Ctx:wait_inner(ms, cond)
             return R.ok()
         end
         -- A pace: if the target is nearer now than one frame from now, this frame is the nearest one.
-        if not cond and r.frameMs and remaining * 2 <= r.frameMs then return R.ok() end
+        if not cond and r.frameMs and r.frameMs <= FRAME_MAX_MS and r.frameAt and r.now() - r.frameAt <= FRAME_FRESH_MS
+            and remaining * 2 <= r.frameMs then return R.ok() end
         local t0 = r.now()
         r.doevents()
         -- A pace steps one frame at a time (a 1ms sleep returns on the next frame, reliably; a part-frame
         -- sleep was seen in game to run into the frame after) and stops on the frame nearest its target.
-        -- It measures the frame from its own first step, so it never depends on another wait having slept.
+        -- Every step measures the frame again; with no fresh, real frame known (above) the pace steps once first.
         local want = (not cond) and 1 or math.min(SLICE_MS, remaining)
         r.delay(want)
         local slept = r.now() - t0
         remaining = remaining - slept
         -- How long a frame takes right now: a 1ms sleep returns on the next frame, so what it took IS one
         -- frame. Used by the pace check above.
-        if want <= 5 and slept > 0 then r.frameMs = slept end
+        if want <= 5 and slept > 0 then r.frameMs, r.frameAt = slept, r.now() end
     end
 end
 

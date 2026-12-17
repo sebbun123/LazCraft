@@ -780,18 +780,24 @@ function Window:level_tab()
         self.lvlRows[sk] = self.lvlRows[sk] or A.levelRows(sk) or {}
         self.lvlState[sk] = self.lvlState[sk] or {}
         local list = {}
+        local prev
         for i, row in ipairs(self.lvlRows[sk]) do
             local st = self.lvlState[sk][row.key or i]
             if not st then st = { n = Window.LEVEL_N, auto = true, disposal = row.rung.disposal or 'keep', pick = 1 }; self.lvlState[sk][row.key or i] = st end
             st.rep = true   -- a path runs every row until its trivial (Make.chain): the rows show it
             local r = row.recipes[st.pick] or row.recipes[1]
-            if r then list[#list + 1] = { key = row.key or i, recipe = r, st = st } end
+            if r then
+                -- the skill the row starts at (set by hand, else the trivial of the row above)
+                local min = A.levelMin and (A.levelMin(sk, row, prev)) or nil
+                list[#list + 1] = { key = row.key or i, recipe = r, st = st, min = min }
+                prev = r
+            end
         end
         local est = A.levelEstimate and A.levelEstimate(sk, list)
         local out = {}
         for _, x in ipairs(list) do
             auto_n(x.st, est and est.rows[x.key])
-            out[#out + 1] = { recipe = x.recipe, n = x.st.n, disposal = x.st.disposal }
+            out[#out + 1] = { recipe = x.recipe, n = x.st.n, disposal = x.st.disposal, skill = sk, min = x.min }
         end
         return out
     end
@@ -839,16 +845,36 @@ function Window:level_tab()
     if A.chain then
         if ImGui.Button('Run path##lc_lv_path') then A.chain(path_rows(skill), 'Level ' .. skill) end
         ImGui.SameLine()
-        if ImGui.Button('Run all skills##lc_lv_all') then
-            local rows, names = {}, {}
-            for _, sk in ipairs(A.levelAllOrder and A.levelAllOrder() or {}) do
-                names[#names + 1] = sk
+        -- Run skills: the skills ticked below (saved per character; none ticked yet = skills.ini [LevelAll] Order)
+        local order = A.levelAllOrder and A.levelAllOrder() or {}
+        if self:button(string.format('Run skills (%d)##lc_lv_all', #order), #order > 0) then
+            local rows = {}
+            for _, sk in ipairs(order) do
                 for _, r in ipairs(path_rows(sk)) do rows[#rows + 1] = r end
             end
-            A.chain(rows, 'Level all: ' .. table.concat(names, ', '))
+            A.chain(rows, 'Level all: ' .. table.concat(order, ', '))
+        end
+        if A.levelPick then
+            ImGui.SameLine()
+            if ImGui.Button((self.lvlPickOpen and 'Hide skills' or 'Pick skills') .. '##lc_lv_pick') then self.lvlPickOpen = not self.lvlPickOpen end
         end
         self:help('Each row until its trivial, then the next, under one Go. A row\'s leftovers are sold after it (its product, '
-            .. 'cheap ingredients); what a later row needs is kept. ? = the skill-up model alone, none of your runs yet.')
+            .. 'cheap ingredients); what a later row needs is kept. ? = the skill-up model alone, none of your runs yet. '
+            .. 'A row is not begun under the skill in its Start column; the rest of that skill\'s rows wait for another run, other skills go on.')
+        if #order > 0 then ImGui.TextDisabled('Run skills: ' .. table.concat(order, ', ')) else ImGui.TextDisabled('Run skills: none ticked') end
+        if self.lvlPickOpen and A.levelPick then
+            local on = {}
+            for _, sk in ipairs(order) do on[sk] = true end
+            for _, sk in ipairs(skills) do
+                local val, pressed = ImGui.Checkbox(label(sk) .. '##lc_lv_pk_' .. sk, on[sk] or false)
+                if pressed == nil then pressed = val ~= (on[sk] or false) end
+                if pressed then A.levelPick(sk, val) end
+            end
+            if A.levelPickIsDefault and not A.levelPickIsDefault() then
+                if ImGui.Button('Back to skills.ini##lc_lv_pkdef') then A.levelPickDefault() end
+                self:help('the skills and order in skills.ini [LevelAll]')
+            end
+        end
     end
     if A.levelCleanupDone then
         local done, nDone = {}, 0
@@ -862,7 +888,7 @@ function Window:level_tab()
             .. 'ingredients sold, what a row not at its trivial still needs kept. Each row\'s own Clean up does just that row.')
     end
     local stop = false
-    self:table('##lc_lvl_rows', { { '#', w = 22 }, { 'Recipe' }, { 'Triv', w = 36 }, { 'Combines', w = 96 }, { 'Then', w = 80 },
+    self:table('##lc_lvl_rows', { { '#', w = 22 }, { 'Recipe' }, { 'Triv', w = 36 }, { 'Start', w = 132 }, { 'Combines', w = 96 }, { 'Then', w = 80 },
                                     { '', w = 58 }, { '', w = 180 }, { '', w = 24 } }, function()
         for i, row in ipairs(self.lvlRows[skill]) do
             if stop then return end
@@ -875,7 +901,7 @@ function Window:level_tab()
             if #row.recipes == 0 then
                 ImGui.TextDisabled(row.rung.recipe .. ' - no recipe by that name in the data')
                 if A.levelDrop then
-                    self:cell(); self:cell(); self:cell(); self:cell(); self:cell(); self:cell()
+                    self:cell(); self:cell(); self:cell(); self:cell(); self:cell(); self:cell(); self:cell()
                     if ImGui.Button('X##lc_lv_x_' .. key) then A.levelDrop(skill, row); self.lvlRows[skill] = nil; stop = true; return end
                 end
             else
@@ -900,6 +926,35 @@ function Window:level_tab()
                 self:cell(); ImGui.Text(r.trivial and tostring(r.trivial) or '?')
                 -- a row you are past is greyed out and its controls are off (the Craft tab still makes the item)
                 local dim = done and ImGui.BeginDisabled
+                -- Start: the skill this row is begun at - the trivial of the row above unless set by hand (A = back to that)
+                self:cell()
+                if A.levelMin then
+                    local prevR
+                    for j = i - 1, 1, -1 do
+                        prevR = row_recipe(j, self.lvlRows[skill][j])
+                        if prevR then break end
+                    end
+                    local min, manual = A.levelMin(skill, row, prevR)
+                    if dim then ImGui.BeginDisabled(true) end
+                    -- the same width set by hand or not, with room for the A beside it: at 62 the number vanished behind - and +
+                    if ImGui.SetNextItemWidth then ImGui.SetNextItemWidth(96) end
+                    local v, changed = ImGui.InputInt('##lc_lv_min_' .. key, min, 1, 10)
+                    if changed == nil then changed = type(v) == 'number' and v ~= min end
+                    if changed and type(v) == 'number' and v ~= min then A.levelSetMin(skill, row, math.max(0, math.min(300, math.floor(v)))) end
+                    pcall(function()
+                        if ImGui.IsItemHovered() then
+                            ImGui.SetTooltip(manual and string.format('set by hand - A puts it back to the trivial of the row above (%s)',
+                                    prevR and prevR.trivial and tostring(prevR.trivial) or 'none: first row')
+                                or (prevR and string.format('the trivial of the row above (%s) - type a number to set it by hand', prevR.label)
+                                or 'first row: begun at any skill - type a number to set one'))
+                        end
+                    end)
+                    if manual then
+                        ImGui.SameLine()
+                        if ImGui.Button('A##lc_lv_mina_' .. key) then A.levelSetMin(skill, row, nil) end
+                    end
+                    if dim then ImGui.EndDisabled() end
+                end
                 self:cell()
                 if dim then ImGui.BeginDisabled(true) end
                 local typed = input_count(ImGui, '##lc_lv_n_' .. key, st.n, 88)

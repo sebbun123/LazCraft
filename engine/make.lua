@@ -79,6 +79,7 @@ Make.ROOM = 3   -- free bag slots kept for what a combine hands back
 Make.SKILL_CAP = 300    -- tradeskills go no higher (the old LazCraft's HARD_SKILL_CAP)
 Make.MAX_PASSES = 100   -- repeat to trivial: the most passes one job runs
 Make.LATE_RESTARTS = 3  -- a placement where something landed late or an item would not go in: emptied, placed again
+Make.REOPEN_TRIES = 3     -- 1.10.4: a station window that closed mid-run is opened again, this often a combine
 Make.REFUSED_TRIES = 3  -- a combine the game refused although everything showed placed: /cleanup, reopened, cleared,
                         -- placed again - twice (2.43.4)
 Make.CLEANUP_MS = 2000  -- /cleanup closes every window within this
@@ -139,7 +140,16 @@ function Make.start_for(env, ctx, worker, item, caster)
     local t0 = env.mq.gettime()
     ctx:status(string.format('Checking %s is working for us', worker))
     env.crew:start_worker(worker)
-    local w = ctx:wait(Make.WORKER_START_MS, function() return env.crew:card_since(worker, t0) end)
+    -- 1.10.4: a character that answers as a driver (it runs its own path) is given up on at once - the
+    -- full WORKER_START_MS used to be waited out for a card that never comes
+    local function driver() return env.crew.is_driver and env.crew:is_driver(worker) end
+    local w = ctx:wait(Make.WORKER_START_MS, function() return env.crew:card_since(worker, t0) or driver() end)
+    if w.ok and driver() and not env.crew:card_since(worker, t0) then
+        local f = R.fail('worker did not start', string.format('%s runs LazCraft as a driver (its own crafting) - not ordering the %s from it', worker, item))
+        f.worker = worker
+        env.log.info('%s', f.detail)
+        return f
+    end
     if not w.ok then
         if w.why ~= 'timeout' then return w end
         local f = R.fail('worker did not start', string.format('%s did not answer as our worker within %ds (for the %s)',
@@ -1032,7 +1042,7 @@ function Make.job(env, recipe, combines, hooks)
                     return R.fail('bags full', entry.stopped)
                 end
             end
-            local again, tries, lates = true, 0, 0
+            local again, tries, lates, reopens = true, 0, 0, 0
             local guarded = false
             troubled = false
             while again do
@@ -1082,13 +1092,38 @@ function Make.job(env, recipe, combines, hooks)
                 -- while placing, or an item that would not go in, empties the container and places it all again.
                 -- 2.46.5: that includes what the cursor block put away itself mid-pickup ("not ours", a wrong pickup -
                 -- the 2.46.3 Vadar log's late Bundled Arrow Shafts never marked the round) and any desync line meanwhile.
+                -- 1.10.4 (2026-12-16 Salnayil log): the Forge's window closed between combines 283 and 284
+                -- of Cobalt Sheet Metal; the next placement failed "the station is not open" and the whole row was
+                -- given up at Blacksmithing 241, 24 short of the next row. A station that has closed is opened again
+                -- (walk back, click, Experiment) and the combine goes on.
+                if open.kind == 'station' and not B.station:is_open() then
+                    reopens = reopens + 1
+                    if reopens > Make.REOPEN_TRIES then
+                        entry.stopped = string.format('%s kept closing (%d times at combine %d)', r.container, reopens - 1, n)
+                        log.warn('%s: %s', r.label, entry.stopped)
+                        return R.fail('not open', entry.stopped)
+                    end
+                    log.warn('%s %d/%d: the %s window closed - opening it again (%d/%d)', r.label, n, step.combines,
+                        r.container, reopens, Make.REOPEN_TRIES)
+                    local cs = B.cursor:stow(ctx)
+                    if not cs.ok and not B.cursor:is_empty() then entry.stopped = R.describe(cs); return cs end
+                    open = {}
+                    local uo = use_container(ctx, r.container)
+                    if not uo.ok then entry.stopped = R.describe(uo); return uo end
+                    local left = contents()
+                    if left ~= 'empty' then
+                        local cl0 = clear(ctx)
+                        if cl0 and cl0.ok == false then entry.stopped = R.describe(cl0); return cl0 end
+                    end
+                end
                 lateRound = false
                 local strays0, desyncs0 = B.cursor.strays or 0, B.cursor.desyncs or 0
                 local misplaced
                 for slot, name in ipairs(units) do
                     local p = place(ctx, slot, name)
                     if not p.ok then
-                        if (p.why == 'not placed' or p.why == 'cursor busy' or p.why == 'slot taken') and lates < Make.LATE_RESTARTS then
+                        if (p.why == 'not placed' or p.why == 'cursor busy' or p.why == 'slot taken'
+                            or (p.why == 'not open' and open.kind == 'station')) and lates < Make.LATE_RESTARTS then
                             misplaced = R.describe(p); break
                         end
                         entry.stopped = R.describe(p); clear(ctx); return p
@@ -1827,9 +1862,22 @@ function Make.job(env, recipe, combines, hooks)
     }
 end
 
--- A leveling path: each row { recipe, n, disposal } made with repeat to trivial, one after another, under one
--- Go. A row already past its trivial ends at once (the row says so); a row that cannot finish (nothing to buy,
--- a farmed item missing) is said and the path goes on to the next row - its skill-ups still count. Stop ends it.
+-- A leveling path: each row { recipe, n, disposal, skill, min } made with repeat to trivial, one after another,
+-- under one Go. A row already past its trivial ends at once (the row says so); a row that cannot finish (nothing
+-- to buy, a farmed item missing) is said and the path goes on to the next row - its skill-ups still count. Stop ends it.
+-- min (1.10.4): the skill a row starts at. A row whose skill is under it is not begun, nor is any later row
+-- of that skill in this Go (they would be under theirs too) - a failed row below (a bad mesh in Abysmal, a purchase
+-- that fell through) no longer hands its skill-ups to a row with dearer ingredients. Other skills' rows go on.
+-- The skill cap counts: a min over the cap is the cap.
+local function start_gate(env, row)
+    if not row.min or row.min <= 0 or Make.past_trivial(env, row.recipe) then return nil end
+    local v, name = skill_of(env, row.recipe)
+    if not v then return nil end
+    local need = math.min(row.min, Make.skill_cap(env.mq, name))
+    if v >= need then return nil end
+    return { have = v, need = need, skill = name }
+end
+
 function Make.chain(env, rows, name)
     local log = env.log
     local current
@@ -1856,9 +1904,21 @@ function Make.chain(env, rows, name)
                     world = env.world()
                 end
             end
+            local gated = {}
             for i, row in ipairs(rows) do
-                lines[#lines + 1] = { level = 'ok', text = string.format('%d. %s [%s]: %d combines a pass, %s, until the trivial %s',
-                    i, row.recipe.label, row.recipe.id, row.n, row.disposal, tostring(row.recipe.trivial or '?')) }
+                lines[#lines + 1] = { level = 'ok', text = string.format('%d. %s [%s]: %d combines a pass, %s, until the trivial %s%s',
+                    i, row.recipe.label, row.recipe.id, row.n, row.disposal, tostring(row.recipe.trivial or '?'),
+                    (row.min and row.min > 0) and string.format(', starts at %d', row.min) or '') }
+                -- the first row of a skill that is not done yet and is under its start: the skill's path ends there
+                local sk = row.skill or row.recipe.skill or '?'
+                if gated[sk] == nil and not Make.past_trivial(env, row.recipe) then
+                    local g = start_gate(env, row)
+                    gated[sk] = g or false
+                    if g then
+                        lines[#lines + 1] = { level = 'warn', text = string.format('   row %d: your %s is %d, under the %d this row starts at - '
+                            .. 'the %s rows stop here', i, g.skill, g.have, g.need, sk) }
+                    end
+                end
                 -- a row that cannot be made as things stand (a farmed ingredient you do not have) is said now
                 local ok, p = pcall(function() return env.planner:plan(row.recipe.id, row.n, world) end)
                 if ok and p and #p.problems > 0 then
@@ -1882,8 +1942,21 @@ function Make.chain(env, rows, name)
                 if not Make.past_trivial(env, row.recipe) then ahead[#ahead + 1] = { recipe = row.recipe, n = row.n } end
             end
             Make.order_ahead(env, ahead, ctx)
+            local held, heldBy = 0, {}
             for i, row in ipairs(rows) do
                 if not ctx:checkpoint() then return R.fail('stopped') end
+                local sk = row.skill or row.recipe.skill or '?'
+                local g = not heldBy[sk] and start_gate(env, row)
+                if g then
+                    heldBy[sk] = string.format('%s is %d, under the %d %s starts at', g.skill, g.have, g.need, row.recipe.label)
+                    log.warn('Path %d of %d: %s not begun - your %s; the rest of the %s rows are left for another run',
+                        i, #rows, row.recipe.label, heldBy[sk], sk)
+                end
+                if heldBy[sk] then
+                    held = held + 1
+                    parts[#parts + 1] = string.format('%s: not begun (%s)', row.recipe.label, heldBy[sk])
+                    if not g then log.info('Path %d of %d: %s not begun (%s)', i, #rows, row.recipe.label, heldBy[sk]) end
+                else
                 ctx:status(string.format('Path %d of %d: %s', i, #rows, row.recipe.label))
                 log.info('Path %d of %d: %s, %d combines a pass, %s', i, #rows, row.recipe.label, row.n, row.disposal)
                 local r, c
@@ -1936,10 +2009,12 @@ function Make.chain(env, rows, name)
                         log.info('Clean-up after %s: %s', row.recipe.label, cu.value.summary)
                     end
                 end
+                end   -- a row not held back by its start
             end
             -- each row's own line is in the log already; the summary stays short (a long one can take the client down)
-            local s = string.format('%d row%s, %d finished%s - each row is in the log above', #rows, #rows == 1 and '' or 's',
-                #rows - failed, failed > 0 and string.format(', %d did not', failed) or '')
+            local s = string.format('%d row%s, %d finished%s%s - each row is in the log above', #rows, #rows == 1 and '' or 's',
+                #rows - failed - held, failed > 0 and string.format(', %d did not', failed) or '',
+                held > 0 and string.format(', %d not begun (under the skill they start at)', held) or '')
             return R.ok({ summary = s })
         end,
         cleanup = function(ctx)

@@ -6,9 +6,13 @@ local mq = require('mq')
 
 -- Modules load from this script's own folder, so the layout never depends on MQ's search path.
 local SCRIPT_DIR = (debug.getinfo(1, 'S').source:match('^@?(.*[\\/])')) or ''
+-- the folder this copy runs from (lazcraft, or a renamed copy such as lazcraft_local), lower case: what /lua run and /lua stop name on a worker
+local SCRIPT_NAME = SCRIPT_DIR:match('([^\\/]+)[\\/]$')
+SCRIPT_NAME = SCRIPT_NAME and SCRIPT_NAME:lower()
+if not SCRIPT_NAME or not SCRIPT_NAME:find('lazcraft', 1, true) then SCRIPT_NAME = 'lazcraft' end
 package.path = SCRIPT_DIR .. '?.lua;' .. SCRIPT_DIR .. '?/init.lua;' .. package.path
 
-local VERSION = '1.10.3'
+local VERSION = '1.10.4'
 
 local R      = require('core.result')
 local Log    = require('core.log')
@@ -101,6 +105,32 @@ local function open_log()
 end
 if settings.LogToFile == '1' then open_log() end
 
+-- Loading (1.10.4): the window used to come only once the data was in (149s on a first start - no data
+-- cache in a new folder or after an update), and nothing said LazCraft was running. A small window says so from the
+-- first frame, and a yellow line crosses the screen every 10s (/popcustom: MQ's own overlay, client side). The
+-- window is drawn by the ImGui callback, which runs every frame while the start goes on in the main thread.
+local LOADING = { start = mq.gettime(), lastPop = nil, what = 'reading the data' }
+local drawMain = nil
+local function popup(text) pcall(function() mq.cmd('/popcustom 15 3 ' .. text) end) end
+mq.imgui.init('LazCraft', function()
+    if drawMain then return drawMain() end
+    local ok, ImGui = pcall(require, 'ImGui')
+    if not ok or not ImGui then return end
+    local now = mq.gettime()
+    local secs = math.floor((now - LOADING.start) / 1000)
+    if not LOADING.lastPop or now - LOADING.lastPop >= 10000 then
+        LOADING.lastPop = now
+        popup(string.format('LazCraft is loading... (%ds)', secs))
+    end
+    pcall(function()
+        ImGui.Begin('LazCraft - loading###lazcraft_loading')
+        ImGui.Text(string.format('LazCraft %s is loading - %s (%ds)', VERSION, LOADING.what, secs))
+        ImGui.TextDisabled('The first start after an install or update reads all the data and can take a few minutes.')
+        ImGui.TextDisabled('Later starts take seconds.')
+    end)
+    pcall(function() ImGui.End() end)
+end)
+
 -- data/ parsed once and kept in settings/data_cache.lua (core/datacache, 2.46.9): MQ runs a script turboNum
 -- instructions a frame, so parsing ~150k lines took 149s on a client with turboNum 2000 (the 2.46.8 Shela log)
 local cfg, problems = require('core.datacache').load({
@@ -110,6 +140,7 @@ local cfg, problems = require('core.datacache').load({
     parse = function(onRead) return Config.load(SCRIPT_DIR .. 'data/', mq.delay, onRead) end,
 })
 for _, p in ipairs(problems) do Log.warn('Config: %s', p) end
+LOADING.what = 'setting up'
 Log.debug('Merchants: %d more from the Alla item pages (data/items.ini)', cfg.harvestMerchants or 0)
 
 -- Building blocks. Pacing values come from settings and are used exactly as given.
@@ -163,6 +194,8 @@ blocks.kitslot.kit = blocks.kit
 blocks.windows.isKit = blocks.kitslot.isKit
 -- the Attache's free slots are not room for a non-tradeskill product (1.10.2)
 blocks.inventory.tsOnly = blocks.kitslot.tsOnly
+-- a kit's empty slots are not room for what is bought or made (1.10.4)
+blocks.inventory.isKit = blocks.kitslot.isKit
 -- an item /autoinventory will not stow: clicked by hand into a bag that takes it (2.43.10); never nested
 do
     local busy = false
@@ -1076,7 +1109,7 @@ local function apply_setting(key, value)
     save_settings()
 end
 
-crew = Crew.new({ peers = peers, log = Log, now = mq.gettime, role = ROLE, me = ME, crafter = CRAFTER,
+crew = Crew.new({ peers = peers, log = Log, now = mq.gettime, role = ROLE, me = ME, crafter = CRAFTER, script = SCRIPT_NAME,
     -- a worker started with no crafter named takes the first that says hello (2.42.10)
     on_adopt = function(name) CRAFTER = name; if handoff then handoff.crafter = name end end,
     version = VERSION, producers = cfg.producers, memo = casters,   -- who casts what (core/casters)
@@ -1411,6 +1444,39 @@ function radix.make(recipe, n)
     }))
     end
 
+-- Leveling rows: what a row is known by in the paths file (Min=), and the skill it starts at (the user's rule,
+-- 1.10.4): set by hand, else the trivial of the row above - a row is not begun before the one above it
+-- is done, so a row that failed (a bad mesh, a purchase that fell through) does not hand its skill-ups to the
+-- dearer next one. The first row of a path has none.
+local function row_ident(row) return row.added or row.rung.recipe end
+local function row_min(skill, row, prev)
+    local m = paths:min(skill, row_ident(row))
+    if m then return m, true end
+    return prev and prev.trivial or 0, false
+end
+-- A path changed (a row added or taken off): the starts are worked out again from the rows as they now are.
+local function path_changed(skill)
+    local n = paths:clear_mins(skill)
+    if n > 0 then
+        Log.info('Leveling %s: path changed - %d start skill%s set by hand back to automatic (the trivial of the row above)',
+            skill, n, n == 1 and '' or 's')
+    end
+end
+-- Run skills: the skills ticked on the Leveling tab (saved per character), skills.ini [LevelAll] Order first,
+-- then the rest in skills.ini order. Nothing ticked yet: [LevelAll] Order as it stands.
+local function level_run_order()
+    local picked = paths:pick()
+    if not picked then return only_trainable(cfg.levelAll) end
+    local want, seen, out = {}, {}, {}
+    for _, n in ipairs(picked) do want[n:lower()] = true end
+    for _, list in ipairs({ cfg.levelAll, cfg.skillOrder }) do
+        for _, n in ipairs(list) do
+            if want[n:lower()] and not seen[n:lower()] then seen[n:lower()] = true; out[#out + 1] = n end
+        end
+    end
+    return only_trainable(out)
+end
+
 local actions
 actions = {
     search = function(q, skill, range) return planner:search(q, skill and 300 or 50, skill, range) end,
@@ -1419,7 +1485,28 @@ actions = {
     make = function(recipe, n, opts) runner:add(Make.job(makeEnv, recipe, n, opts)) end,
     -- a leveling path: rows { recipe, n, disposal } with repeat to trivial, one Go (Make.chain)
     chain = function(rows, name) runner:add(Make.chain(makeEnv, rows, name)) end,
-    levelAllOrder = function() return only_trainable(cfg.levelAll) end,
+    levelAllOrder = level_run_order,
+    -- the Run skills ticks: on/off for one skill, or back to skills.ini [LevelAll] (picked = nil)
+    levelPick = function(skill, on)
+        local now = level_run_order()
+        local list = {}
+        for _, n in ipairs(now) do if n ~= skill then list[#list + 1] = n end end
+        if on then list[#list + 1] = skill end
+        paths:set_pick(list)
+        Log.info('Run skills: %s', #list > 0 and table.concat(level_run_order(), ', ') or 'none ticked')
+    end,
+    levelPickDefault = function()
+        paths:set_pick(nil)
+        Log.info('Run skills: back to skills.ini (%s)', table.concat(level_run_order(), ', '))
+    end,
+    levelPickIsDefault = function() return paths:pick() == nil end,
+    -- a row's start skill: -> n, manual. prev = the recipe of the row above (nil for the first row)
+    levelMin = row_min,
+    levelSetMin = function(skill, row, n)
+        paths:set_min(skill, row_ident(row), n)
+        if n then Log.info('Leveling %s: %s starts at %d (set by hand)', skill, row.rung.recipe, n)
+        else Log.info('Leveling %s: %s starts at the trivial of the row above again', skill, row.rung.recipe) end
+    end,
     -- Leveling: the skills in skills.ini order, and each one's path as rows { rung, recipes } (every recipe of
     -- that name and skill, harvested ones first; the first is the default pick)
     levelSkills = function() return only_trainable(cfg.skillOrder) end,
@@ -1460,9 +1547,13 @@ actions = {
         return rows
     end,
     levelAdd = function(skill, recipe)
-        if paths:add(skill, recipe.id, 'sell') then Log.info('Leveling %s: added %s [%s] (trivial %s)', skill, recipe.label, recipe.id, tostring(recipe.trivial or '?')) end
+        if paths:add(skill, recipe.id, 'sell') then
+            Log.info('Leveling %s: added %s [%s] (trivial %s)', skill, recipe.label, recipe.id, tostring(recipe.trivial or '?'))
+            path_changed(skill)
+        end
     end,
     levelDrop = function(skill, row)
+        path_changed(skill)
         if row.added then paths:forget(skill, row.added); Log.info('Leveling %s: took off %s (added)', skill, row.rung.recipe)
         else paths:remove(skill, row.rung.recipe); Log.info('Leveling %s: took off %s (skills.ini rung - Restore path brings it back)', skill, row.rung.recipe) end
     end,
@@ -2019,17 +2110,36 @@ local COMMANDS = {
     level = function(w)
         local function rows_for(sk)
             local out = {}
+            local prev
             for _, row in ipairs(actions.levelRows(sk) or {}) do
-                if row.recipes[1] then out[#out + 1] = { recipe = row.recipes[1], n = 10, disposal = row.rung.disposal or 'keep' } end
+                if row.recipes[1] then
+                    out[#out + 1] = { recipe = row.recipes[1], n = 10, disposal = row.rung.disposal or 'keep', skill = sk,
+                                      min = (row_min(sk, row, prev)) }
+                    prev = row.recipes[1]
+                end
             end
             return out
         end
-        local which = table.concat(w, ' ')
-        if which:lower() == 'all' then
+        local function run(list, name)
             local rows = {}
-            local all = only_trainable(cfg.levelAll)
-            for _, sk in ipairs(all) do for _, r in ipairs(rows_for(sk)) do rows[#rows + 1] = r end end
-            return runner:add(Make.chain(makeEnv, rows, 'Level all: ' .. table.concat(all, ', ')))
+            for _, sk in ipairs(list) do for _, r in ipairs(rows_for(sk)) do rows[#rows + 1] = r end end
+            return runner:add(Make.chain(makeEnv, rows, name .. table.concat(list, ', ')))
+        end
+        local which = table.concat(w, ' ')
+        -- all: the skills ticked for Run skills (the Leveling tab), else skills.ini [LevelAll]
+        if which:lower() == 'all' then return run(level_run_order(), 'Level all: ') end
+        -- several by name: /lc level Brewing, Baking
+        if which:find(',', 1, true) then
+            local list = {}
+            for part in which:gmatch('[^,]+') do
+                local p = part:gsub('^%s+', ''):gsub('%s+$', '')
+                local found
+                for name in pairs(cfg.skills) do if name:lower() == p:lower() then found = name end end
+                if not found then return Log.info('/lc level: no skill "%s"', p) end
+                if not trainable(found) then return Log.info('%s cannot train %s (skill cap 0)', ME, found) end
+                list[#list + 1] = found
+            end
+            return run(list, 'Level: ')
         end
         for name in pairs(cfg.skills) do
             if name:lower() == which:lower() then
@@ -2037,7 +2147,7 @@ local COMMANDS = {
                 return runner:add(Make.chain(makeEnv, rows_for(name), 'Level ' .. name))
             end
         end
-        Log.info('/lc level <skill> | all   (skills: %s)', table.concat(only_trainable(cfg.skillOrder), ', '))
+        Log.info('/lc level <skill> | <skill>, <skill> | all (the skills ticked for Run skills)   (skills: %s)', table.concat(only_trainable(cfg.skillOrder), ', '))
     end,
     -- /lc banktrophies: every trophy and leveling aid in the bags (not the one worn) into the bank here
     banktrophies = function() runner:add(bank_trophies_job()) end,
@@ -2076,10 +2186,14 @@ mq.bind('/lc', function(cmd, ...)
     if f then f({ ... }) else Log.info(USAGE) end
 end)
 
+-- the real window takes over from the loading one (registered at the start, 1.10.4)
 if ROLE == 'crafter' then
-    mq.imgui.init('LazCraft', function() ui:draw() end)
+    drawMain = function() ui:draw() end
 else
-    mq.imgui.init('LazCraft', function() ui:draw_worker(CRAFTER) end)
+    drawMain = function() ui:draw_worker(CRAFTER) end
+end
+if mq.gettime() - LOADING.start > 10000 then
+    popup(string.format('LazCraft is ready (%ds)', math.floor((mq.gettime() - LOADING.start) / 1000)))
 end
 
 Log.info('LazCraft %s started on %s as %s%s', VERSION, ME, ROLE,

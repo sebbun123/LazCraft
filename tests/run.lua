@@ -2630,6 +2630,31 @@ test('in game: salvage that lands after the combine is over, at any moment, is s
     truthy(lateSeen, 'at least one landing was caught between combines')
 end)
 
+test('in game: a station window that closes between combines is opened again and the run goes on (1.10.4, 2026-12-16 Salnayil log)', function()
+    local F, G, done = marr(function(G)
+        G:put(1, 1, 'Small Piece of Ore', 6); G:put(1, 2, 'Water Flask', 3)
+        local orig, closed = G.hand_back, false
+        G.hand_back = function(self, ...)
+            local r = orig(self, ...)
+            if not closed then
+                closed = true
+                self.F.at(self.F.now + 1, function() self.windows.containercombine_items = { open = false } end)
+            end
+            return r
+        end
+    end)
+    F.at(100, function() F.mq.cmd('/lc make 3 Metal Bits') end)
+    F.at(400, function() F.click('Go') end)
+    F.at(90000, function() F.mq.cmd('/lc quit') end)
+    assert(loadfile(ROOT .. 'init.lua'))()
+    _G.print = realPrint
+    local printed = table.concat(F.printed, '\n')
+    local line = printed:match('[^\n]*Done[^\n]*') or printed
+    truthy(printed:find('Metal Bits 2/3: the Forge window closed - opening it again (1/3)', 1, true), printed)
+    truthy(line:find('Metal Bits: 3/3 ok', 1, true), line)
+    done()
+end)
+
 test('in game: salvage landing while the next combine is placed empties the container and places it again - no refusal (2.43.5)', function()
     local F, G, done = marr(function(G)
         local sf = io.open(ROOT .. 'settings/LazCraft_Glanen.ini', 'w'); sf:write('[Settings]\nClickPace=fixed\nClickFloorMs=0\nQuietMs=0\nItemPaceMs=100\n'); sf:close()
@@ -3695,7 +3720,7 @@ test('in game: money - the plan says what it costs against the coin carried, and
     done()
 end)
 
-test('in game: /lc level - the path row after row under one Go; a row that cannot finish is said and passed', function()
+test('in game: /lc level - the path row after row under one Go; a row that cannot finish is said, and the rows above its trivial are not begun (1.10.4)', function()
     local F, G, done = marr(function(G)
         G.skills = { Blacksmithing = 16 }; G.skillUps = { ['Metal Bits'] = 'Blacksmithing' }
         G:put(1, 10, 'Banded Boots', 3)   -- left from an earlier run: row 3 does not reach its trivial, so they stay (2.43.1)
@@ -3713,10 +3738,12 @@ test('in game: /lc level - the path row after row under one Go; a row that canno
     truthy(printed:find('Path 1 of 12: Metal Bits', 1, true), printed)
     truthy(printed:find('Path 2 of 12: Sheet Metal', 1, true), 'went on to row 2')
     truthy(printed:find('Path 1 of 12: Metal Bits: 1 pass, made 4 Metal Bits, skill 16 -> 18 (trivial reached', 1, true), printed)
-    truthy(line:find('12 rows, 1 finished, 11 did not - each row is in the log above', 1, true), line)
+    -- Sheet Metal (starts at 18) is begun and cannot finish; Banded Boots starts at Sheet Metal's trivial, so it and
+    -- every row after it wait for another run (before: all eleven were tried, each on dearer ingredients)
+    truthy(line:find('12 rows, 1 finished, 1 did not, 10 not begun (under the skill they start at)', 1, true), line)
+    truthy(printed:find('Banded Boots not begun - your Blacksmithing is 18, under the', 1, true), printed)
     truthy(printed:find('row 5: not enough for', 1, true) and printed:find('Tungsten Ore', 1, true), 'preflight says which rows cannot be made')
-    truthy(printed:find('Clean-up after Banded Boots: skipped - the row did not finish', 1, true), printed)
-    eq(G:count('Banded Boots'), 3, 'a row short of its trivial keeps its items')
+    eq(G:count('Banded Boots'), 3, 'a row not begun keeps its items')
     done()
 end)
 
@@ -4543,6 +4570,22 @@ test("inventory: free_slots(item) leaves out the Attache's empty slots unless th
     os.execute('rm -rf "' .. tmp .. '"')
 end)
 
+test("inventory: free_slots leaves out a tradeskill kit's empty slots - a merchant fills them and nothing can take them out (1.10.4)", function()
+    local F = dofile(TESTS_DIR .. 'fake_mq.lua')
+    local tmp = os.tmpname(); os.remove(tmp); os.execute('mkdir -p "' .. tmp .. '"')
+    F.install(tmp)
+    local G = dofile(TESTS_DIR .. 'fake_game.lua').new(F)
+    G:bag(1, 'Backpack', 8); G:bag(10, 'Planar Sewing Kit', 10)
+    G:put(10, 1, 'Silk Swatch', 1)
+    package.loaded['blocks.inventory'] = nil
+    local inv = require('blocks.inventory').new(F.mq)
+    eq(inv:free_slots(), G:free(), 'no kit test set: the client count')
+    inv.isKit = function(n) return (n or ''):lower() == 'planar sewing kit' end
+    eq(inv:free_slots(), G:free() - 9, "the kit's 9 empty slots are not room")
+    eq(inv:free_slots('Banded Gorget'), G:free() - 9, 'with an item too')
+    os.execute('rm -rf "' .. tmp .. '"')
+end)
+
 test('kits: the preflight does not count pack10\'s free slots when a kit will take pack10 (2.46.3 Cadbane log: no room)', function()
     local F, G, done = marr(function(G)
         G:spawn('A Shady Merchant', 640, 10, -47, { sells = { 'Spiderling Silk' } })
@@ -4951,6 +4994,36 @@ test('crew: two drivers - each answers the other\'s hello as a driver, and never
     truthy(clog.has('Not starting Zed as a worker'), 'said why')
 end)
 
+test('crew: a crafter that hears another crafter\'s hello knows it as a driver at once - no order, no start (1.10.4, 2026-12-16 Salnayil log)', function()
+    local N, crafter, worker, w, _, clog = crew_pair()
+    local zlog = fake_log()
+    local zp = Peers.new({ mq = N.char('Zed'), log = zlog, me = 'Zed', choice = function() return 'auto' end })
+    local zed = Crew.new({ peers = zp, log = zlog, now = function() return N.now end, role = 'crafter', me = 'Zed',
+        producers = {}, book = function() return false end, zone = function() return 'freeporttemple' end,
+        busy = function() return false end, known = function() return {} end, remember = function() end, version = 'X' })
+    crafter:start(); N.flush()
+    truthy(not crafter:is_driver('Zed'), 'not known yet')
+    zed:start(); N.flush()   -- Zed starts crafting later and says hello to the group
+    truthy(crafter:is_driver('Zed'), 'its hello alone makes it a driver - before any start_worker')
+    truthy(zed:is_driver('Shela'), 'and it knows us from our answer')
+    eq(crafter:start_worker('Zed'), false, 'never started as a worker')
+end)
+
+test('crew: start and restart name the script this copy runs as (1.10.4: a renamed copy such as lazcraft_local)', function()
+    local N, crafter = crew_pair()
+    crafter.script = 'lazcraft_local'
+    crafter:start(); N.flush()
+    crafter:restart_worker('Bob')
+    N.now = Crew.HELLO_MS + 1; crafter:tick()
+    local stop, run
+    for _, c in ipairs(N.chars.shela.cmds) do
+        if c:find('/lua stop', 1, true) then stop = c end
+        if c:find('/lua run', 1, true) then run = c end
+    end
+    truthy(stop and stop:find('/lua stop lazcraft_local', 1, true), tostring(stop))
+    truthy(run and run:find('/lua run lazcraft_local worker Shela', 1, true), tostring(run))
+end)
+
 test('crew: a remembered worker that does not answer a hello shows as not answering; bye shows stopped', function()
     local N, crafter, worker, w, remembered = crew_pair()
     remembered[1] = 'Sue'
@@ -5008,6 +5081,39 @@ local function sent_matching(G, p)
     for _, c in ipairs(G.log) do if c:find(p) then out[#out + 1] = c end end
     return out
 end
+
+test('in game: while the data loads, a small window says so and a yellow line crosses the screen every 10s; then the real window (1.10.4)', function()
+    local F, G, tmp = script_env()
+    local frames, real = {}, package.loaded['core.datacache']
+    local clock = 0
+    F.mq.gettime = function() return clock end
+    package.loaded['core.datacache'] = { load = function(o)
+        frames.first = F.draw()
+        clock = 10500; frames.later = F.draw()
+        clock = 12000; F.draw()
+        clock = 21000; F.draw()
+        return real.load(o)
+    end }
+    F.at(100, function() frames.main = F.draw() end)
+    F.at(200, function() F.mq.cmd('/lc quit') end)
+    local ok, err = pcall(function() assert(loadfile(ROOT .. 'init.lua'))() end)
+    package.loaded['core.datacache'] = real
+    _G.print = realPrint
+    truthy(ok, tostring(err))
+    local function has(frame, p) for _, l in ipairs(frame or {}) do if l:find(p, 1, true) then return true end end return false end
+    truthy(has(frames.first, 'is loading - reading the data (0s)'), table.concat(frames.first or {}, '\n'))
+    truthy(has(frames.later, '(10s)'), 'the seconds go up')
+    local pops = {}
+    for _, c in ipairs(F.cmds) do if c:find('^/popcustom') then pops[#pops + 1] = c end end
+    eq(pops[1], '/popcustom 15 3 LazCraft is loading... (0s)')
+    eq(pops[2], '/popcustom 15 3 LazCraft is loading... (10s)')
+    eq(pops[3], '/popcustom 15 3 LazCraft is loading... (21s)', 'every 10s, not every frame')
+    truthy(pops[4] and pops[4]:find('LazCraft is ready', 1, true), tostring(pops[4]))
+    truthy(not has(frames.main, 'is loading'), 'the real window after')
+    os.remove(ROOT .. 'logs/LazCraft_Glanen.log'); os.remove(ROOT .. 'logs/LazCraft_Glanen.prev.log')
+    os.remove(ROOT .. 'settings/LazCraft_Glanen.ini')
+    os.execute('rm -rf "' .. tmp .. '"')
+end)
 
 test('in game: a worker sends its card to its crafter on start, busy while a job runs, idle after, bye on quit', function()
     local F, G, tmp = script_env()
@@ -6417,7 +6523,7 @@ test('in game: the window - search, pick, Plan shows the preflight in the strip;
     truthy(has(frames.lvlmake, 'Stops at trivial 18'), 'a leveling Make stops at the trivial')
     truthy(has(frames.lvlmake, 'Metal Bits made by this run: DESTROYED'), 'with the rung\'s disposal')
     truthy(has(frames.level, 'combo:Skill##lc_lvl=Alchemy'), 'leveling opens on the first skill')
-    truthy(has(frames.level, 'button:Run path##lc_lv_path') and has(frames.level, 'button:Run all skills##lc_lv_all'), 'path buttons')
+    truthy(has(frames.level, 'button:Run path##lc_lv_path') and has(frames.level, 'button:Run skills (7)##lc_lv_all'), 'path buttons')
     truthy(has(frames.lvlbs, 'disabled:1.') and has(frames.lvlbs, 'text:Metal Bits') and has(frames.lvlbs, 'text:18'), 'a path row: recipe, trivial')
     truthy(has(frames.lvlbs, 'combo:##lc_lv_d_Blacksmithing_1=Destroy'), 'the rung\'s own disposal is picked')
     truthy(has(frames.lvlbs, 'input:##lc_lv_n_Blacksmithing_1='), 'combines box (its count follows the estimate)')
@@ -6547,6 +6653,96 @@ test('in game: Leveling - add a recipe by typing (it sits by its trivial), take 
     truthy(not has(frames.dropped, 'text:Tungsten Bits') and has(frames.dropped, 'text:Rhenium Barbs'), 'Tungsten taken off')
     truthy(has(frames.dropped, 'button:Restore path (2 changes)##lc_lv_restore'), 'restore offered')
     truthy(has(frames.restored, 'text:Tungsten Bits') and not has(frames.restored, 'Embroidering Needle (added)'), 'restored')
+    os.remove(file)
+    os.remove(ROOT .. 'logs/LazCraft_Glanen.log'); os.remove(ROOT .. 'logs/LazCraft_Glanen.prev.log')
+    os.remove(ROOT .. 'settings/LazCraft_Glanen.ini')
+    os.execute('rm -rf "' .. tmp .. '"')
+end)
+
+test('paths: a row start set by hand and the Run skills ticks are saved and read back; restore and a changed path clear starts (1.10.4)', function()
+    local Paths = require('core.paths')
+    local file = os.tmpname()
+    local p = Paths.new({ path = file })
+    eq(p:pick(), nil, 'nothing ticked: skills.ini [LevelAll]')
+    p:set_min('Make Poison', "Spider's Bite XI", 230); p:set_min('Blacksmithing', 'O1947', 120)
+    p:set_pick({ 'Brewing', 'Baking' })
+    local q = Paths.new({ path = file })
+    eq(q:min('Make Poison', "spider's bite xi"), 230); eq(q:min('Blacksmithing', 'o1947'), 120); eq(q:min('Blacksmithing', 'Banded Mail'), nil)
+    eq(table.concat(q:pick(), ','), 'Brewing,Baking')
+    eq(q:changes('LevelSkills').adds[1], nil, 'the pick section is not a skill')
+    eq(q:count('Make Poison'), 1, 'a start set by hand is a change (Restore path takes it off)')
+    q:set_min('Make Poison', "Spider's Bite XI", nil); eq(Paths.new({ path = file }):min('Make Poison', "Spider's Bite XI"), nil, 'back to automatic')
+    eq(q:clear_mins('Blacksmithing'), 1); eq(Paths.new({ path = file }):min('Blacksmithing', 'O1947'), nil, 'cleared')
+    q:set_min('Tailoring', 'Silk Swatch', 10); q:restore('Tailoring'); eq(Paths.new({ path = file }):min('Tailoring', 'Silk Swatch'), nil, 'restore clears')
+    q:set_pick(nil); eq(Paths.new({ path = file }):pick(), nil, 'back to skills.ini')
+    os.remove(file)
+end)
+
+test('path: a row under its start skill is not begun, nor the rest of that skill; other skills go on (1.10.4)', function()
+    local Make = require('engine.make')
+    local realJob, realPast = Make.job, Make.past_trivial
+    Make.past_trivial = function(_, r) return false end
+    local runs, logs = {}, {}
+    Make.job = function(_, recipe)
+        return { execute = function() runs[#runs + 1] = recipe.label; return R.fail('cannot get it', 'bad mesh') end,
+                 cleanup = function() return R.ok() end }
+    end
+    local log = { info = function(f, ...) logs[#logs + 1] = string.format(f, ...) end, warn = function(f, ...) logs[#logs + 1] = string.format(f, ...) end,
+                  debug = function() end }
+    local skill = { ['Make Poison'] = 104, Brewing = 50 }
+    local mq = { TLO = { Me = { Skill = function(n) return function() return skill[n] end end,
+                                SkillCap = function() return function() return 300 end end } } }
+    local env = { log = log, world = function() return {} end, mq = mq }
+    local function row(label, sk, min) return { recipe = { label = label, skill = sk, trivial = 999, ins = {}, tools = {} }, n = 1, skill = sk, min = min } end
+    local rows = { row('Spirit of Sloth', 'Make Poison', 80), row("Spider's Bite XI", 'Make Poison', 230), row('Scorpion XI', 'Make Poison', 250),
+                   row('Minotaur Brew', 'Brewing', 0) }
+    local ok, res = pcall(function()
+        local job = Make.chain(env, rows, 'Level all')
+        local lines = job.preflight(nil)
+        return { r = job.execute({ checkpoint = function() return true end, status = function() end }), lines = lines }
+    end)
+    Make.job, Make.past_trivial = realJob, realPast
+    truthy(ok, tostring(res))
+    eq(table.concat(runs, ','), 'Spirit of Sloth,Minotaur Brew', 'the dear rows are not begun; Brewing still runs')
+    local text = table.concat(logs, '\n')
+    truthy(text:find("Spider's Bite XI not begun - your Make Poison is 104, under the 230 Spider's Bite XI starts at", 1, true), text)
+    truthy(text:find('Scorpion XI not begun', 1, true), text)
+    truthy(res.r.value.summary:find('2 not begun', 1, true), res.r.value.summary)
+    local pf = {}; for _, l in ipairs(res.lines) do pf[#pf + 1] = l.text end
+    pf = table.concat(pf, '\n')
+    truthy(pf:find("until the trivial 999, starts at 230", 1, true), pf)
+    truthy(not pf:find('row 2: your', 1, true), 'preflight warns on the first row not done only (Sloth at 104 is over its 80)')
+end)
+
+test('in game: Leveling - the Start column follows the row above, can be set by hand, and a changed path works it out again (1.10.4)', function()
+    local F, G, tmp = script_env()
+    G.skills = { Blacksmithing = 20 }
+    local file = ROOT .. 'settings/LazCraft_Glanen_paths.ini'
+    os.remove(file)
+    local frames = {}
+    local function pick() F.tab = 'Leveling'; F.openCombo = 'Skill##lc_lvl'; F.click('Blacksmithing (Blacksmithing 20)##lc_lvl_Blacksmithing'); F.draw(); F.openCombo = nil end
+    F.at(100, function() pick(); frames.auto = F.draw() end)
+    F.at(200, function() F.inputs['##lc_lv_min_Blacksmithing_3'] = 40; F.draw(); frames.manual = F.draw() end)
+    F.at(300, function() F.click('A##lc_lv_mina_Blacksmithing_3'); F.draw(); frames.back = F.draw() end)
+    F.at(400, function() F.inputs['##lc_lv_min_Blacksmithing_3'] = 40; F.draw(); F.click('X##lc_lv_x_Blacksmithing_6'); F.draw(); frames.changed = F.draw() end)
+    F.at(500, function() F.click('Pick skills##lc_lv_pick'); F.draw(); frames.pickopen = F.draw() end)
+    F.at(600, function() F.click('Baking##lc_lv_pk_Baking'); F.draw(); frames.unticked = F.draw() end)
+    F.at(700, function() F.mq.cmd('/lc quit') end)
+    assert(loadfile(ROOT .. 'init.lua'))()
+    _G.print = realPrint
+    local function has(frame, p) for _, l in ipairs(frame or {}) do if l:find(p, 1, true) then return true end end return false end
+    truthy(has(frames.auto, 'input:##lc_lv_min_Blacksmithing_1=0'), 'the first row: none')
+    truthy(has(frames.auto, 'input:##lc_lv_min_Blacksmithing_2=18'), 'row 2 starts at Metal Bits\' trivial')
+    truthy(not has(frames.auto, 'A##lc_lv_mina_'), 'no A while automatic')
+    truthy(has(frames.manual, 'input:##lc_lv_min_Blacksmithing_3=40') and has(frames.manual, 'button:A##lc_lv_mina_Blacksmithing_3'), 'set by hand')
+    truthy(not has(frames.back, 'input:##lc_lv_min_Blacksmithing_3=40') and not has(frames.back, 'A##lc_lv_mina_'), 'A: back to automatic')
+    truthy(not has(frames.changed, 'input:##lc_lv_min_Blacksmithing_3=40'), 'a row taken off: starts worked out again')
+    truthy(has(frames.pickopen, 'checkbox:Baking##lc_lv_pk_Baking=true') and has(frames.pickopen, 'checkbox:Alchemy##lc_lv_pk_Alchemy=false')
+        or has(frames.pickopen, 'checkbox:Baking'), 'skills listed with ticks')
+    local function runs(frame) for _, l in ipairs(frame or {}) do local m = l:match('^disabled:Run skills: (.*)$'); if m then return m end end end
+    truthy(runs(frames.pickopen) and runs(frames.pickopen):find('Baking', 1, true), tostring(runs(frames.pickopen)))
+    truthy(runs(frames.unticked) and not runs(frames.unticked):find('Baking', 1, true), tostring(runs(frames.unticked)))
+    truthy(has(frames.unticked, 'button:Back to skills.ini##lc_lv_pkdef'), 'a way back')
     os.remove(file)
     os.remove(ROOT .. 'logs/LazCraft_Glanen.log'); os.remove(ROOT .. 'logs/LazCraft_Glanen.prev.log')
     os.remove(ROOT .. 'settings/LazCraft_Glanen.ini')

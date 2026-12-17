@@ -2,8 +2,8 @@
 --   count(name)       how many are in bags and loose pack slots (not worn, not on the cursor)
 --   find(name, skip)  every place it sits: { {pack=, slot=, stack=}, ... }  (slot nil = loose in a pack slot);
 --                     `skip` = a pack number to leave out (the kit, when taking ingredients out to put in it)
---   free_slots(item)  the client's own free-slot count; with an item name, less a tradeskill-only bag's for a
---                     non-tradeskill item
+--   free_slots(item)  the client's own free-slot count less any tradeskill kit's empty slots; with an item name,
+--                     less a tradeskill-only bag's too for a non-tradeskill item
 --   bag(pack)         { name, slots, used, open } for one pack slot that holds a bag, or nil
 --   client_total(name)  the client's own count (FindItemCount) minus the cursor; only for cross-checks
 --
@@ -92,17 +92,28 @@ end
 -- With `item` (a name): only the slots that item can go into. A tradeskill-only bag (lists.ini, e.g. Artisan's Adept
 -- Attache; tsOnly set by init) takes tradeskill items only, and the client's count includes its empty slots, so they
 -- are left out unless the item is known to be a tradeskill item (one held says so; one not held yet is not known).
+-- A tradeskill kit in a pack slot (isKit set by init; a Planar Sewing Kit, a Mixing Bowl) is never room
+-- (1.10.4): the client counts its empty slots and a merchant fills them, but what lands there has to come out
+-- to a plain bag before a combine (KitSlot:unkit) - the 2026-12-16 Salnayil log: 490 Plate Gorget Template Molds
+-- bought for slots that were partly the Planar Sewing Kit's, the rest of the molds and the chemicals went into the
+-- kit, nothing could take them out, and every row after it stopped on full bags.
 function Inventory:free_slots(item)
     local n = self.mq.TLO.Me.FreeInventory() or 0
-    if not item or not self.tsOnly then return n end
-    local f = self.mq.TLO.FindItem('=' .. item)
-    if (f.ID() or 0) > 0 and f.Tradeskills and f.Tradeskills() == true then return n end
+    local checkTs = item and self.tsOnly
+    if checkTs then
+        local f = self.mq.TLO.FindItem('=' .. item)
+        if (f.ID() or 0) > 0 and f.Tradeskills and f.Tradeskills() == true then checkTs = false end
+    end
+    if not checkTs and not self.isKit then return n end
     local Me = self.mq.TLO.Me
     for pk = 1, Inventory.PACKS do
         local bag = Me.Inventory('pack' .. pk)
         local cap = (bag.ID() or 0) > 0 and (bag.Container() or 0) or 0
-        if cap > 0 and self.tsOnly(bag.Name()) then
-            for i = 1, cap do if (bag.Item(i).ID() or 0) == 0 then n = n - 1 end end
+        if cap > 0 then
+            local name = bag.Name()
+            if (self.isKit and self.isKit(name)) or (checkTs and self.tsOnly(name)) then
+                for i = 1, cap do if (bag.Item(i).ID() or 0) == 0 then n = n - 1 end end
+            end
         end
     end
     return math.max(0, n)

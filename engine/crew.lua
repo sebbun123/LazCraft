@@ -180,7 +180,7 @@ end
 -- (a hello first - the stopped worker does not answer it - then /lua run).
 function Crew:restart_worker(name)
     self.log.info('Restarting LazCraft on %s', name)
-    self.peers:raw(name, '/lua stop lazcraft')
+    self.peers:raw(name, '/lua stop ' .. (self.script or 'lazcraft'))
     local e = self.board[lower(name)]
     if e then e.gone = true end
     return self:start_worker(name)
@@ -209,7 +209,9 @@ function Crew:check_starts()
             self.starting[key] = nil
             self.asked[key] = t
             self.log.info('No answer from %s in %ds - starting LazCraft there as your worker', s.name, Crew.HELLO_MS / 1000)
-            self.peers:raw(s.name, '/lua run lazcraft worker ' .. self.me)
+            -- the crafter's own script (1.10.4: a copy renamed to lua/lazcraft_local starts lazcraft_local, not the
+            -- stock lazcraft - which would run beside a lazcraft_local crafter on that character)
+            self.peers:raw(s.name, '/lua run ' .. (self.script or 'lazcraft') .. ' worker ' .. self.me)
         end
     end
 end
@@ -363,8 +365,13 @@ function Crew:start()
     else
         self.peers:on('card', function(from, zone, state, list, ver, cls) self:on_card(from, zone, state, list, ver, cls) end)
         self.peers:on('bye', function(from) self:on_bye(from) end)
-        -- another crafter's hello: we are a driver, not a worker (2.44.0)
-        self.peers:on('hello', function(from) self.peers:send(from, 'driver', Peers.encode(self.version or '?')) end)
+        -- another crafter's hello: we are a driver, not a worker (2.44.0). Only a crafter says hello, so the one
+        -- saying it is a driver too (1.10.4, 2026-12-16 Salnayil log: Salumbik started crafting at 14:04 and
+        -- said hello; Salnayil answered 'driver' but kept Salumbik as a worker and supply, and later waited on it)
+        self.peers:on('hello', function(from)
+            self.peers:send(from, 'driver', Peers.encode(self.version or '?'))
+            self:on_driver(from, nil)
+        end)
         self.peers:on('driver', function(from, ver) self:on_driver(from, ver) end)
         self:hello()
     end

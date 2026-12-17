@@ -694,6 +694,21 @@ Releases are 1.xx.x - no beta tag since 1.10.0.
   ingredient twice takes from one stack twice a frame or two apart, while the game says it is out of step ~200ms after
   the move. Cursor:pick_up_once remembers the bag slot of the last pickup; a pickup from that slot sooner than this uses
   another stack of the item if one has enough, else waits out the rest and reads the bags again before clicking.
+1.10.4 (2026-12-17): A player's patch (LazCraft-local 6, from the 2026-12-16 Salnayil log), taken whole.
+  Kits are not room: Inventory:free_slots leaves out every tradeskill kit's empty slots (a merchant filled a Planar
+  Sewing Kit with molds and chemicals, nothing took them out, and every row after stopped on full bags).
+  A station window that closes mid-run (the Forge, between two combines) is opened again, up to REOPEN_TRIES (3) a
+  combine, instead of the row being given up.
+  A crafter that hears another crafter's hello knows it as a driver at once; start_for gives up on a driver at once
+  instead of waiting out WORKER_START_MS. A crafter sends no bye, so a character known as a driver stays one until
+  this crafter restarts.
+  Leveling: a Start column - a row is begun only at or over its start (the trivial of the row above, or a number set
+  by hand; A = back to automatic, 0 = no start). A row under its start is not begun, nor the rest of that skill's
+  rows in that Go; other skills go on. Adding or taking off a row puts the starts set by hand back to automatic.
+  Pick skills: the skills Run skills (and /lc level all) runs, saved per character in the paths file
+  ([LevelSkills] Pick=); none ticked yet = skills.ini [LevelAll]. /lc level <skill>, <skill> runs several by name.
+  Loading: a small window and a /popcustom line every 10s while the data loads; the real window after.
+  /lua run and /lua stop on a worker name this copy's own folder (lower case), so a renamed copy starts itself.
 
 ## Known limits
 - `/e3p off` is sent when a job ends even if you had paused E3 by hand before it started.
